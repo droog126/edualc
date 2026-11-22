@@ -483,6 +483,7 @@
         <div class="sheet-head">
           <span class="sheet-title">虚拟机资源配置与重启（<span id="vmEngine" style="font-weight:400">读取中...</span>）</span>
           <div class="row">
+            <span id="vmLeakTag" class="tag warn" style="display:none"></span>
             <span class="sheet-title" style="font-family:var(--mono);font-weight:400" id="vmHostCap">—</span>
             <button class="btn sm" onclick="restartVM()">仅重启虚拟机</button>
           </div>
@@ -1430,6 +1431,18 @@ function renderVM() {
   document.getElementById('vmEngine').textContent = vm.engine || vm.platform || '';
   const cap = vm.host_ram_gb ? `宿主机 ${vm.host_cpus} 核 / ${vm.host_ram_gb} GB` : `宿主机 ${vm.host_cpus || '-'} 核`;
   document.getElementById('vmHostCap').textContent = cap;
+  const leakTag = document.getElementById('vmLeakTag');
+  if (leakTag) {
+    const gb = Number(vm.virtiofs_leaked_gb || 0);
+    if (gb >= 1) {
+      leakTag.style.display = '';
+      leakTag.className = gb >= 15 ? 'tag fail' : 'tag warn';
+      leakTag.textContent = `virtiofs 滞留 ${gb.toFixed(1)} GB（重启可释放）`;
+      leakTag.title = `当前虚拟机持有 ${vm.virtiofs_leaked_fds || 0} 个已删除文件句柄，点击右侧「仅重启虚拟机」可立即归还磁盘空间`;
+    } else {
+      leakTag.style.display = 'none';
+    }
+  }
   const activeEl = document.activeElement;
   const editing = activeEl && (activeEl.id === 'vmCpuInput' || activeEl.id === 'vmMemInput' || activeEl.id === 'vmDiskInput');
   if (!editing) {

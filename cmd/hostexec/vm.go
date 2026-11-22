@@ -1,9 +1,11 @@
 package main
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
 	"io"
+	"math"
 	"net/http"
 	"os"
 	"os/exec"
@@ -11,17 +13,89 @@ import (
 	"runtime"
 	"strconv"
 	"strings"
+	"sync"
+	"time"
 )
 
 type vmInfo struct {
-	Platform   string `json:"platform"`
-	Engine     string `json:"engine"`
-	HostCPUs   int    `json:"host_cpus"`
-	HostRAMGB  int    `json:"host_ram_gb"`
-	CPU        int    `json:"cpu"`
-	MemoryGB   int    `json:"memory_gb"`
-	DiskGB     int    `json:"disk_gb"`
-	Configurable bool `json:"configurable"`
+	Platform          string  `json:"platform"`
+	Engine            string  `json:"engine"`
+	HostCPUs          int     `json:"host_cpus"`
+	HostRAMGB         int     `json:"host_ram_gb"`
+	CPU               int     `json:"cpu"`
+	MemoryGB          int     `json:"memory_gb"`
+	DiskGB            int     `json:"disk_gb"`
+	Configurable      bool    `json:"configurable"`
+	VirtioFSLeakedGB  float64 `json:"virtiofs_leaked_gb,omitempty"`
+	VirtioFSLeakedFDs int     `json:"virtiofs_leaked_fds,omitempty"`
+}
+
+var virtioLeakCache struct {
+	mu        sync.Mutex
+	checkedAt time.Time
+	checking  bool
+	leakedGB  float64
+	leakedFDs int
+}
+
+func getCachedVirtioFSLeak() (float64, int) {
+	if runtime.GOOS != "darwin" {
+		return 0, 0
+	}
+	virtioLeakCache.mu.Lock()
+	gb, fds := virtioLeakCache.leakedGB, virtioLeakCache.leakedFDs
+	stale := time.Since(virtioLeakCache.checkedAt) > 60*time.Second
+	checking := virtioLeakCache.checking
+	if stale && !checking {
+		virtioLeakCache.checking = true
+		go refreshVirtioFSLeak()
+	}
+	virtioLeakCache.mu.Unlock()
+	return gb, fds
+}
+
+func refreshVirtioFSLeak() {
+	defer func() {
+		virtioLeakCache.mu.Lock()
+		virtioLeakCache.checking = false
+		virtioLeakCache.checkedAt = time.Now()
+		virtioLeakCache.mu.Unlock()
+	}()
+	ctx, cancel := context.WithTimeout(context.Background(), 6*time.Second)
+	defer cancel()
+	pidOut, err := exec.CommandContext(ctx, "pgrep", "-f", "com.apple.Virtualization.VirtualMachine").Output()
+	if err != nil {
+		return
+	}
+	pid := strings.Fields(string(pidOut))[0]
+	if pid == "" {
+		return
+	}
+	out, err := exec.CommandContext(ctx, "lsof", "-a", "-p", pid, "+L1").Output()
+	if err != nil && len(out) == 0 {
+		return
+	}
+	var totalBytes int64
+	fds := 0
+	for i, line := range strings.Split(string(out), "\n") {
+		if i == 0 || strings.TrimSpace(line) == "" {
+			continue
+		}
+		fields := strings.Fields(line)
+		// Columns: COMMAND PID USER FD TYPE DEVICE SIZE/OFF NLINK NODE NAME
+		if len(fields) < 8 || fields[7] != "0" {
+			continue
+		}
+		if sz, pErr := strconv.ParseInt(fields[6], 10, 64); pErr == nil && sz > 0 {
+			totalBytes += sz
+			fds++
+		}
+	}
+	gb := math.Round((float64(totalBytes)/(1024*1024*1024))*10) / 10
+	virtioLeakCache.mu.Lock()
+	virtioLeakCache.leakedGB = gb
+	virtioLeakCache.leakedFDs = fds
+	virtioLeakCache.mu.Unlock()
 }
 
 func detectHostRAMGB() int {
@@ -73,6 +147,7 @@ func getVMInfo() vmInfo {
 		if c, m, d := readColimaYAMLInts(); c > 0 {
 			info.CPU, info.MemoryGB, info.DiskGB = c, m, d
 		}
+		info.VirtioFSLeakedGB, info.VirtioFSLeakedFDs = getCachedVirtioFSLeak()
 	case "windows":
 		info.Engine = "WSL2 / Docker Desktop"
 	default:
