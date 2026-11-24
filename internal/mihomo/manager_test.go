@@ -90,3 +90,15 @@ func TestBuildSanitizedConfigWithLandingChain(t *testing.T) {
 		t.Fatalf("chain config must never contain DIRECT:\n%s", text)
 	}
 }
+
+func TestRedactSecretURL(t *testing.T) {
+	if got := RedactSecretURL("socks5://alice:supersecret@1.2.3.4:1080"); got != "socks5://alice:****@1.2.3.4:1080" {
+		t.Fatalf("unexpected proxy redaction: %q", got)
+	}
+	if got := RedactSecretURL("https://sub.example.com/api/v1/client/subscribe?token=deadbeef123456"); strings.Contains(got, "deadbeef") || !strings.Contains(got, "****") {
+		t.Fatalf("unexpected subscription redaction: %q", got)
+	}
+	if got := RedactSecretURL(""); got != "" {
+		t.Fatalf("empty url should stay empty, got %q", got)
+	}
+}

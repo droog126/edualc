@@ -57,20 +57,25 @@ func collectForwardedEnv() map[string]string {
 	return out
 }
 
-func readPipedStdin() string {
+const maxStdinBytes = 16 << 20 // 16 MiB
+
+func readPipedStdin() (string, error) {
 	fi, err := os.Stdin.Stat()
 	if err != nil {
-		return ""
+		return "", nil
 	}
 	// Only read stdin when piped or redirected from a file (not an interactive TTY).
 	if (fi.Mode() & os.ModeCharDevice) != 0 {
-		return ""
+		return "", nil
 	}
-	data, err := io.ReadAll(io.LimitReader(os.Stdin, 4<<20))
+	data, err := io.ReadAll(io.LimitReader(os.Stdin, maxStdinBytes+1))
 	if err != nil || len(data) == 0 {
-		return ""
+		return "", err
 	}
-	return base64.StdEncoding.EncodeToString(data)
+	if len(data) > maxStdinBytes {
+		return "", fmt.Errorf("管道 stdin 超过 16 MB 上限，请改为写入 /tmp/edualc 临时文件后传入")
+	}
+	return base64.StdEncoding.EncodeToString(data), nil
 }
 
 func main() {
@@ -98,12 +103,17 @@ func main() {
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 
+	stdinB64, stdinErr := readPipedStdin()
+	if stdinErr != nil {
+		fmt.Fprintf(os.Stderr, "[hostshim] %v\n", stdinErr)
+		os.Exit(1)
+	}
 	body, _ := json.Marshal(execReq{
 		Cmd:      cmdName,
 		Args:     args,
 		Cwd:      cwd,
 		Env:      collectForwardedEnv(),
-		StdinB64: readPipedStdin(),
+		StdinB64: stdinB64,
 	})
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, endpoint, bytes.NewReader(body))
 	if err != nil {

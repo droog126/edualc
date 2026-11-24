@@ -594,9 +594,37 @@ func (m *Manager) Status() Status {
 	return m.statusLocked()
 }
 
+// RedactSecretURL masks embedded proxy passwords and subscription query/token parameters for safe UI display.
+func RedactSecretURL(raw string) string {
+	raw = strings.TrimSpace(raw)
+	if raw == "" {
+		return ""
+	}
+	u, err := url.Parse(raw)
+	if err != nil || u.Scheme == "" || u.Host == "" {
+		return "****"
+	}
+	if u.User != nil {
+		if _, hasPass := u.User.Password(); hasPass {
+			u.User = url.UserPassword(u.User.Username(), "****")
+		}
+	}
+	if u.RawQuery != "" {
+		u.RawQuery = "****"
+	}
+	if len(u.Path) > 24 {
+		u.Path = u.Path[:12] + "...****"
+	}
+	return strings.Replace(u.String(), ":%2A%2A%2A%2A@", ":****@", 1)
+}
+
 func (m *Manager) statusLocked() Status {
+	st := m.state
+	st.SubscriptionURL = RedactSecretURL(st.SubscriptionURL)
+	st.StaticProxyURL = RedactSecretURL(st.StaticProxyURL)
+	st.LandingProxyURL = RedactSecretURL(st.LandingProxyURL)
 	return Status{
-		State:          m.state,
+		State:          st,
 		Running:        m.running,
 		MihomoPort:     m.mixedPort,
 		MihomoVersion:  m.mihomoVersion,

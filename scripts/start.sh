@@ -4,7 +4,7 @@ cd "$(dirname "$0")/.."
 
 for dep in docker go; do
   if ! command -v "$dep" >/dev/null 2>&1; then
-    echo "[edualc] 缺少前置依赖: $dep，请先安装后重试。" >&2
+    echo "[edualc] 缺少前置依赖: ${dep}，请先安装后重试。" >&2
     exit 1
   fi
 done

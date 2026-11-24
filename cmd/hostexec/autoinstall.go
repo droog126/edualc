@@ -251,7 +251,7 @@ func (m *autoToolManager) initHostVenvSyncOrAsync() {
 		}
 		m.activateHostVenv(binDir, venvPy)
 		for _, tool := range []string{"python3", "python", "pip", "pip3"} {
-			if _, err := exec.LookPath(tool); err == nil {
+			if _, err := m.lookupPath(tool); err == nil {
 				_ = m.ensureShimSymlink(tool)
 			}
 		}
@@ -259,17 +259,63 @@ func (m *autoToolManager) initHostVenvSyncOrAsync() {
 }
 
 func (m *autoToolManager) activateHostVenv(binDir, venvPy string) {
-	curPath := os.Getenv("PATH")
-	sep := string(os.PathListSeparator)
-	if !strings.HasPrefix(curPath, binDir+sep) {
-		_ = os.Setenv("PATH", binDir+sep+curPath)
-	}
 	verOut, _ := exec.Command(venvPy, "--version").CombinedOutput()
 	m.mu.Lock()
 	m.hostVenvReady = true
 	m.hostVenvPython = strings.TrimSpace(string(verOut))
 	m.mu.Unlock()
 	log.Printf("[hostexec] 宿主机专属 Python 环境就绪: %s (%s)", m.hostVenvDir, strings.TrimSpace(string(verOut)))
+}
+
+// lookupPath resolves a tool checking our dedicated host-venv bin dir first (thread-safe, no global os.Setenv).
+func (m *autoToolManager) lookupPath(name string) (string, error) {
+	m.mu.Lock()
+	ready := m.hostVenvReady
+	binDir := m.venvBinDir()
+	m.mu.Unlock()
+	if ready && binDir != "" {
+		candidates := []string{filepath.Join(binDir, name)}
+		if runtime.GOOS == "windows" && !strings.HasSuffix(strings.ToLower(name), ".exe") {
+			candidates = append(candidates, filepath.Join(binDir, name+".exe"))
+		}
+		for _, c := range candidates {
+			if st, err := os.Stat(c); err == nil && !st.IsDir() {
+				return c, nil
+			}
+		}
+	}
+	return exec.LookPath(name)
+}
+
+// childBaseEnv returns a copy of os.Environ() with host-venv/bin prepended to PATH without mutating global env.
+func (m *autoToolManager) childBaseEnv() []string {
+	base := os.Environ()
+	m.mu.Lock()
+	ready := m.hostVenvReady
+	binDir := m.venvBinDir()
+	m.mu.Unlock()
+	if !ready || binDir == "" {
+		return base
+	}
+	sep := string(os.PathListSeparator)
+	out := make([]string, 0, len(base)+1)
+	foundPath := false
+	for _, kv := range base {
+		k, v, ok := strings.Cut(kv, "=")
+		if ok && (k == "PATH" || (runtime.GOOS == "windows" && strings.EqualFold(k, "PATH"))) {
+			foundPath = true
+			if !strings.HasPrefix(v, binDir+sep) {
+				v = binDir + sep + v
+			}
+			out = append(out, k+"="+v)
+			continue
+		}
+		out = append(out, kv)
+	}
+	if !foundPath {
+		out = append(out, "PATH="+binDir)
+	}
+	return out
 }
 
 func findBestHostPython() string {
@@ -321,7 +367,7 @@ func (m *autoToolManager) ensureShimSymlink(name string) error {
 
 func (m *autoToolManager) syncAllShims(cfg *hostConfig) {
 	for _, name := range cfg.toolNames() {
-		if _, err := exec.LookPath(name); err == nil {
+		if _, err := m.lookupPath(name); err == nil {
 			_ = m.ensureShimSymlink(name)
 		}
 	}
@@ -360,7 +406,7 @@ func (m *autoToolManager) ensureTool(ctx context.Context, cfg *hostConfig, name 
 
 	// Already allowed and present on host -> make sure shim exists and return fast.
 	if cfg.isAllowed(name) {
-		if p, err := exec.LookPath(name); err == nil && p != "" {
+		if p, err := m.lookupPath(name); err == nil && p != "" {
 			_ = m.ensureShimSymlink(name)
 			return ensureResult{Ready: true, Tool: name, Proxied: true, HostPath: p}
 		}
@@ -377,7 +423,7 @@ func (m *autoToolManager) ensureTool(ctx context.Context, cfg *hostConfig, name 
 	}
 
 	// Case 1: Host ALREADY has this command -> auto-proxy immediately!
-	if p, err := exec.LookPath(name); err == nil && p != "" {
+	if p, err := m.lookupPath(name); err == nil && p != "" {
 		if forceInstall || pol.AutoProxy {
 			started := time.Now()
 			if err := cfg.addTool(name); err == nil {
@@ -416,7 +462,7 @@ func (m *autoToolManager) ensureTool(ctx context.Context, cfg *hostConfig, name 
 	defer m.installMu.Unlock()
 
 	// Double-check after acquiring lock in case another goroutine just installed it.
-	if p, err := exec.LookPath(name); err == nil && p != "" {
+	if p, err := m.lookupPath(name); err == nil && p != "" {
 		_ = cfg.addTool(name)
 		_ = m.ensureShimSymlink(name)
 		return ensureResult{Ready: true, Tool: name, Proxied: true, HostPath: p}
@@ -444,8 +490,8 @@ func (m *autoToolManager) ensureTool(ctx context.Context, cfg *hostConfig, name 
 		return ensureResult{Tool: name, Reason: err.Error()}
 	}
 
-	// Re-check PATH after install
-	p, err := exec.LookPath(name)
+	// Re-check PATH (including host-venv/bin) after install
+	p, err := m.lookupPath(name)
 	if err != nil || p == "" {
 		errMsg := fmt.Sprintf("安装完成但 PATH 中仍未找到 %q (%s)", name, msg)
 		m.recordEvent(installEvent{

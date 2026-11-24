@@ -14,6 +14,7 @@ import argparse
 import concurrent.futures
 import json
 import os
+import shlex
 import shutil
 import subprocess
 import sys
@@ -211,6 +212,7 @@ def resume_one(session: dict, account: str, prompt: str, port: str, dry_run: boo
     if not wait_for_safety_gate(port):
         return sid, False, "等待安全门控放行超时，已跳过"
 
+    orig_stat = src_jsonl.stat()
     dst_proj.mkdir(parents=True, exist_ok=True)
     shutil.copy2(src_jsonl, dst_jsonl)
     if src_sub.is_dir():
@@ -223,13 +225,18 @@ def resume_one(session: dict, account: str, prompt: str, port: str, dry_run: boo
     if slug.startswith("-workspace-"):
         guest_cwd = "/workspace/" + slug[len("-workspace-"):]
 
+    shell_cmd = (
+        f"cd {shlex.quote(guest_cwd)} && "
+        f"claude --resume {shlex.quote(sid)} -p {shlex.quote(prompt)} "
+        f'--permission-mode acceptEdits --allowedTools "Bash,Read,Edit,Write,Glob,Grep,Agent,NotebookEdit" --output-format text'
+    )
     cmd = [
         "docker", "exec",
         "-e", f"ACCOUNT={account}",
         "mini-cage-relay",
         "/usr/local/bin/airlock-shell.sh",
         "bash", "-lc",
-        f'cd "{guest_cwd}" && claude --resume "{sid}" -p {json.dumps(prompt)} --permission-mode acceptEdits --allowedTools "Bash,Read,Edit,Write,Glob,Grep,Agent,NotebookEdit" --output-format text',
+        shell_cmd,
     ]
 
     started = time.time()
@@ -241,8 +248,13 @@ def resume_one(session: dict, account: str, prompt: str, port: str, dry_run: boo
 
     elapsed = int(time.time() - started)
 
-    # Sync updated transcript back to Claude Desktop project directory
-    if dst_jsonl.exists() and dst_jsonl.stat().st_mtime >= src_jsonl.stat().st_mtime:
+    # Sync updated transcript back to Claude Desktop ONLY if user did not concurrently modify src_jsonl
+    if dst_jsonl.exists() and dst_jsonl.stat().st_mtime >= orig_stat.st_mtime:
+        cur_stat = src_jsonl.stat() if src_jsonl.exists() else None
+        if cur_stat is not None and (cur_stat.st_mtime != orig_stat.st_mtime or cur_stat.st_size != orig_stat.st_size):
+            backup = src_jsonl.with_name(f"{sid}.resumed.bak.jsonl")
+            shutil.copy2(dst_jsonl, backup)
+            return sid, False, f"续跑期间桌面端有新消息，为防覆盖已跳过写回（备份于 {backup.name}）"
         shutil.copy2(dst_jsonl, src_jsonl)
         if dst_sub.is_dir():
             shutil.copytree(dst_sub, src_sub, dirs_exist_ok=True)

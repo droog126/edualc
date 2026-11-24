@@ -132,12 +132,26 @@ func (c *hostConfig) toolNames() []string {
 	return mapKeys(c.AllowedTools)
 }
 
+func (c *hostConfig) lookupTool(name string) (string, error) {
+	if c.AutoMgr != nil {
+		return c.AutoMgr.lookupPath(name)
+	}
+	return exec.LookPath(name)
+}
+
+func (c *hostConfig) childBaseEnv() []string {
+	if c.AutoMgr != nil {
+		return c.AutoMgr.childBaseEnv()
+	}
+	return os.Environ()
+}
+
 func (c *hostConfig) addTool(name string) error {
 	name = strings.TrimSpace(name)
 	if name == "" || strings.ContainsAny(name, "/\\ \t\n\r;|&$`") {
 		return errors.New("无效命令名称")
 	}
-	if _, err := exec.LookPath(name); err != nil {
+	if _, err := c.lookupTool(name); err != nil {
 		return fmt.Errorf("宿主机 PATH 中未找到命令 %q", name)
 	}
 	c.mu.Lock()
@@ -302,7 +316,7 @@ func handleStatus(w http.ResponseWriter, r *http.Request, cfg *hostConfig) {
 	tools := make([]toolStatus, 0, len(names))
 	availCount := 0
 	for _, name := range names {
-		p, err := exec.LookPath(name)
+		p, err := cfg.lookupTool(name)
 		ok := err == nil && p != ""
 		if ok {
 			availCount++
@@ -499,7 +513,7 @@ func handleExec(w http.ResponseWriter, r *http.Request, cfg *hostConfig) {
 	}
 
 	var req execRequest
-	if err := json.NewDecoder(io.LimitReader(r.Body, 8<<20)).Decode(&req); err != nil {
+	if err := json.NewDecoder(io.LimitReader(r.Body, 24<<20)).Decode(&req); err != nil {
 		http.Error(w, "invalid json: "+err.Error(), http.StatusBadRequest)
 		return
 	}
@@ -520,7 +534,7 @@ func handleExec(w http.ResponseWriter, r *http.Request, cfg *hostConfig) {
 			return
 		}
 	}
-	binPath, err := exec.LookPath(toolName)
+	binPath, err := cfg.lookupTool(toolName)
 	if err != nil {
 		// If allowed tool isn't installed yet on host and auto-install is enabled, install it on demand!
 		if cfg.AutoMgr != nil {
@@ -557,7 +571,7 @@ func handleExec(w http.ResponseWriter, r *http.Request, cfg *hostConfig) {
 	args := rewriteArgsGuestToHost(req.Args, cfg.Mounts)
 	cmd := exec.Command(binPath, args...)
 	cmd.Dir = hostCwd
-	cmd.Env = mergeSafeEnv(os.Environ(), req.Env, cfg.Mounts)
+	cmd.Env = mergeSafeEnv(cfg.childBaseEnv(), req.Env, cfg.Mounts)
 	configureCmdGroup(cmd)
 
 	if req.StdinB64 != "" {

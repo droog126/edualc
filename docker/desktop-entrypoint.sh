@@ -33,10 +33,10 @@ jq '
     [{"matcher":"Bash","hooks":[{"type":"command","command":"/usr/local/bin/edualc-cmd-hook"}]}]
   )
 ' "$SETTINGS_FILE" > "${SETTINGS_FILE}.tmp" && mv "${SETTINGS_FILE}.tmp" "$SETTINGS_FILE" || true
-# Publish installed desktop versions for the relay update checker
+# Publish installed desktop versions & active timezone for the relay UI / update checker
 CD_VER="$(dpkg-query -W -f='${Version}' claude-desktop 2>/dev/null || echo '')"
 CR_VER="$(chromium --version 2>/dev/null | head -n1 || echo '')"
-jq -n --arg cd "$CD_VER" --arg cr "$CR_VER" '{"claude_desktop":$cd,"chromium":$cr}' > /data/runtime/desktop_versions.json 2>/dev/null || true
+jq -n --arg cd "$CD_VER" --arg cr "$CR_VER" --arg tz "$TZ_VAL" '{"claude_desktop":$cd,"chromium":$cr,"tz":$tz}' > /data/runtime/desktop_versions.json 2>/dev/null || true
 if [ -d /workspace ] && [ ! -e /data/desktop/workspace ]; then
   ln -s /workspace /data/desktop/workspace
 fi

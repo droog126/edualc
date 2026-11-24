@@ -1173,7 +1173,12 @@ function render(data) {
   if (rep.authorized) {
     dot.className = 'dot ok';
     document.getElementById('sideGateText').textContent = '门控已放行';
-    alertEl.className = 'alert'; alertEl.textContent = '';
+    if (state.desktop_tz && rep.synced_tz && state.desktop_tz !== rep.synced_tz) {
+      alertEl.className = 'alert fail';
+      alertEl.textContent = `桌面端时区 (${state.desktop_tz}) 与当前出口时区 (${rep.synced_tz}) 不一致，建议在终端执行 docker restart mini-cage-desktop 同步桌面时区`;
+    } else {
+      alertEl.className = 'alert'; alertEl.textContent = '';
+    }
   } else {
     dot.className = 'dot fail';
     document.getElementById('sideGateText').textContent = '门控已熔断';
@@ -1229,9 +1234,9 @@ function render(data) {
     document.getElementById('polRegion').value = pol.region || '';
     document.getElementById('polCity').value = pol.city || '';
   }
-  if (gw.subscription_url && !document.getElementById('subUrl').value) document.getElementById('subUrl').value = gw.subscription_url;
-  if (gw.landing_proxy_url && !document.getElementById('landingUrl').value) document.getElementById('landingUrl').value = gw.landing_proxy_url;
-  if (gw.static_proxy_url && !document.getElementById('staticUrl').value) document.getElementById('staticUrl').value = gw.static_proxy_url;
+  if (gw.subscription_url) document.getElementById('subUrl').placeholder = '已配置（脱敏）：' + gw.subscription_url;
+  if (gw.landing_proxy_url) document.getElementById('landingUrl').placeholder = '已配置（脱敏）：' + gw.landing_proxy_url;
+  if (gw.static_proxy_url) document.getElementById('staticUrl').placeholder = '已配置（脱敏）：' + gw.static_proxy_url;
 
   renderNodes();
   renderAccounts();

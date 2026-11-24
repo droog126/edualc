@@ -98,7 +98,26 @@ func (s *Server) routes() {
 	s.mux.HandleFunc("/admin/resume/schedule", s.requireAuth(s.handleAdminResumeSchedule))
 }
 
+func isAllowedLocalOrigin(origin string) bool {
+	origin = strings.TrimSpace(origin)
+	if origin == "" {
+		return true
+	}
+	u, err := url.Parse(origin)
+	if err != nil || (u.Scheme != "http" && u.Scheme != "https") {
+		return false
+	}
+	h := strings.ToLower(u.Hostname())
+	return h == "127.0.0.1" || h == "localhost" || h == "::1"
+}
+
 func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodGet && r.Method != http.MethodHead && r.Method != http.MethodOptions {
+		if orig := r.Header.Get("Origin"); orig != "" && !isAllowedLocalOrigin(orig) {
+			writeOpenAIError(w, http.StatusForbidden, "跨站请求已被拦截（Origin 仅允许本机回环地址）")
+			return
+		}
+	}
 	s.mux.ServeHTTP(w, r)
 }
 
@@ -223,6 +242,14 @@ func (s *Server) buildAdminPayload(ctx context.Context) map[string]any {
 	payload["vm"] = s.fetchVMStatus(ctx)
 	payload["resume"] = s.fetchResumeStatus(ctx)
 	payload["unproxied_cmds"] = readUnproxiedCommands("/data/runtime/unproxied_cmds.jsonl")
+	if b, err := os.ReadFile("/data/runtime/desktop_versions.json"); err == nil {
+		var dv struct {
+			TZ string `json:"tz"`
+		}
+		if json.Unmarshal(b, &dv) == nil && dv.TZ != "" {
+			payload["desktop_tz"] = dv.TZ
+		}
+	}
 	return payload
 }
 

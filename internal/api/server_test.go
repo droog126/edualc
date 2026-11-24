@@ -65,3 +65,17 @@ func TestUnauthorizedRejected(t *testing.T) {
 	}
 	_ = os.WriteFile(filepath.Join(dir, "ok"), []byte("1"), 0o600)
 }
+
+func TestCSRFOriginGuard(t *testing.T) {
+	if !isAllowedLocalOrigin("") {
+		t.Fatalf("empty Origin (CLI/curl) should be allowed")
+	}
+	if !isAllowedLocalOrigin("http://127.0.0.1:8317") || !isAllowedLocalOrigin("http://localhost:8317") {
+		t.Fatalf("loopback origins should be allowed")
+	}
+	for _, bad := range []string{"https://evil.com", "http://127.0.0.1.evil.com:8317", "http://192.168.1.5:8317", "null"} {
+		if isAllowedLocalOrigin(bad) {
+			t.Fatalf("expected origin %q to be rejected", bad)
+		}
+	}
+}

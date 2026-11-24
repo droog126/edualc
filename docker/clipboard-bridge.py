@@ -103,14 +103,28 @@ class Handler(BaseHTTPRequestHandler):
         d = (self._query().get("display") or ["78"])[0]
         return d if d in ALLOWED_DISPLAYS else "78"
 
+    def _is_allowed_origin(self, origin: str) -> bool:
+        if not origin:
+            return True
+        try:
+            u = urlparse(origin)
+            return u.scheme in ("http", "https") and u.hostname in ("127.0.0.1", "localhost", "::1")
+        except Exception:
+            return False
+
     def _send_cors(self) -> None:
-        origin = self.headers.get("Origin")
-        if origin and (origin.startswith("http://127.0.0.1:") or origin.startswith("http://localhost:")):
+        origin = self.headers.get("Origin") or ""
+        if origin and self._is_allowed_origin(origin):
             self.send_header("Access-Control-Allow-Origin", origin)
             self.send_header("Access-Control-Allow-Methods", "GET, POST, OPTIONS")
             self.send_header("Access-Control-Allow-Headers", "Content-Type")
 
     def do_OPTIONS(self):
+        origin = self.headers.get("Origin") or ""
+        if origin and not self._is_allowed_origin(origin):
+            self.send_response(403)
+            self.end_headers()
+            return
         self.send_response(204)
         self._send_cors()
         self.end_headers()
@@ -136,6 +150,11 @@ class Handler(BaseHTTPRequestHandler):
 
     def do_POST(self):
         try:
+            origin = self.headers.get("Origin") or ""
+            if origin and not self._is_allowed_origin(origin):
+                self.send_response(403)
+                self.end_headers()
+                return
             length = int(self.headers.get("Content-Length", "0"))
             if length > MAX_PAYLOAD_BYTES:
                 self.send_response(413)
