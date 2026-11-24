@@ -21,6 +21,8 @@ if [ -n "$TZ_VAL" ] && [ -f "/usr/share/zoneinfo/${TZ_VAL}" ]; then
 fi
 
 mkdir -p /data/desktop/.local/share/keyrings /data/desktop/.config/fcitx5 /data/desktop/.claude /data/runtime/shims /tmp/edualc /run/airlock-desktop
+# Clean stale X11 & Chromium lock files left over from abrupt container restarts
+rm -f /tmp/.X78-lock /tmp/.X79-lock /tmp/.X11-unix/X78 /tmp/.X11-unix/X79 /data/desktop/.config/airlock-chromium-79/Singleton* || true
 # Auto-register Claude Code PreToolUse Bash hook to capture unproxied commands
 SETTINGS_FILE="/data/desktop/.claude/settings.json"
 [ -f "$SETTINGS_FILE" ] || echo '{}' > "$SETTINGS_FILE"
