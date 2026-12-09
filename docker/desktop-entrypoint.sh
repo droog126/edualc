@@ -47,7 +47,7 @@ if [ ! -f /data/desktop/.config/fcitx5/profile ]; then
 [Groups/0]
 Name=Default
 Default Layout=us
-DefaultIM=keyboard-us
+DefaultIM=pinyin
 
 [Groups/0/Items/0]
 Name=keyboard-us

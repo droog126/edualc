@@ -1,4 +1,5 @@
 <!DOCTYPE html>
+<!-- 提供远程桌面画面、虚拟机输入法切换和剪贴板工具。 -->
 <html lang="zh-CN">
 <head>
 <meta charset="UTF-8" />
@@ -23,8 +24,11 @@
     border: 1px solid rgba(255, 255, 255, 0.12);
     color: #f1efe9; font-size: 12px;
     opacity: 0.38; transition: opacity 0.18s ease;
+    cursor: grab; user-select: none; touch-action: none;
+    width: max-content; max-width: calc(100vw - 16px); box-sizing: border-box; flex-wrap: wrap;
   }
-  .hud:hover, .hud.show { opacity: 1; }
+  .hud:hover, .hud.show, .hud.dragging { opacity: 1; }
+  .hud.dragging, .hud.dragging button.hud-grip { cursor: grabbing; }
   .dot { width: 7px; height: 7px; border-radius: 50%; background: #a66a16; }
   .dot.ok { background: #2dd47e; }
   .dot.fail { background: #ff5c6c; }
@@ -35,6 +39,9 @@
   .hud button:hover { background: rgba(255,255,255,0.18); }
   .hud button.accent { background: #c96442; border-color: #c96442; color: #fff; }
   .hud button.accent:hover { background: #b55534; }
+  .hud button.hud-grip {
+    border: 0; background: transparent; padding: 2px; font-size: 16px; cursor: grab;
+  }
   .sep { color: rgba(255,255,255,0.22); }
 
   /* Floating Native Host Chinese IME Bar */
@@ -100,10 +107,12 @@
   <input id="imgPicker" type="file" accept="image/*" style="display:none" />
 
   <div id="hud" class="hud show">
+    <button id="hudDrag" class="hud-grip" type="button" aria-label="拖动工具栏" title="拖动工具栏；方向键可微调位置">⠿</button>
     <span id="dot" class="dot"></span>
     <span id="status">连接中...</span>
     <span class="sep">|</span>
-    <button class="accent" onclick="toggleIMEDock()" title="使用宿主机原生中文输入法（快捷键 Option/Alt + Space）">中文输入 (⌥Space)</button>
+    <button id="remoteIME" class="accent" onclick="toggleRemoteIME()" title="直接切换虚拟机中英文输入法（Option/Alt + Z）">中/英 (⌥Z)</button>
+    <button onclick="toggleIMEDock()" title="使用宿主机原生输入框（Option/Alt + Space）">本机输入 (⌥Space)</button>
     <button onclick="pickImageToPaste()" title="选择本地图片直接粘贴到 Claude">贴图</button>
     <button onclick="openClipModal()" title="手动粘贴文字/图片或读取容器剪贴板">剪贴板</button>
     <button onclick="toggleFS()">全屏</button>
@@ -149,6 +158,7 @@ const toastEl = document.getElementById('toast');
 const imeDock = document.getElementById('imeDock');
 const imeInput = document.getElementById('imeInput');
 const imeAutoEnter = document.getElementById('imeAutoEnter');
+const remoteIME = document.getElementById('remoteIME');
 
 const basePath = location.pathname.replace(/\/[^/]*$/, '');
 const isBrowser = basePath.endsWith('/browser') || location.port === '8320';
@@ -156,11 +166,140 @@ const displayID = isBrowser ? '79' : '78';
 const clipEndpoint = (location.port === '8318' || location.port === '8320')
   ? `http://127.0.0.1:8317/clipboard?display=${displayID}`
   : `/clipboard?display=${displayID}`;
+const inputMethodEndpoint = `${clipEndpoint}&action=input-method`;
+const hudPositionKey = `edualc-hud-position:${displayID}`;
+let hudDrag = null;
+
+function placeHUD(left, top) {
+  const rect = hudEl.getBoundingClientRect();
+  const maxLeft = Math.max(8, window.innerWidth - rect.width - 8);
+  const maxTop = Math.max(8, window.innerHeight - rect.height - 8);
+  hudEl.style.left = `${Math.max(8, Math.min(left, maxLeft))}px`;
+  hudEl.style.top = `${Math.max(8, Math.min(top, maxTop))}px`;
+  hudEl.style.right = 'auto';
+  hudEl.style.bottom = 'auto';
+}
+
+function rememberHUD() {
+  const rect = hudEl.getBoundingClientRect();
+  try {
+    localStorage.setItem(hudPositionKey, JSON.stringify({ left: rect.left, top: rect.top }));
+  } catch {}
+}
+
+try {
+  const position = JSON.parse(localStorage.getItem(hudPositionKey));
+  if (position && Number.isFinite(position.left) && Number.isFinite(position.top)) {
+    requestAnimationFrame(() => placeHUD(position.left, position.top));
+  }
+} catch {}
+
+hudEl.addEventListener('pointerdown', (e) => {
+  if (e.button !== 0 || hudDrag) return;
+  const button = e.target.closest('button');
+  if (button && button.id !== 'hudDrag') return;
+  const rect = hudEl.getBoundingClientRect();
+  hudDrag = { id: e.pointerId, x: e.clientX, y: e.clientY, left: rect.left, top: rect.top };
+  hudEl.setPointerCapture(e.pointerId);
+  hudEl.classList.add('dragging');
+  e.preventDefault();
+  e.stopPropagation();
+});
+
+hudEl.addEventListener('pointermove', (e) => {
+  if (!hudDrag || e.pointerId !== hudDrag.id) return;
+  placeHUD(hudDrag.left + e.clientX - hudDrag.x, hudDrag.top + e.clientY - hudDrag.y);
+  e.preventDefault();
+  e.stopPropagation();
+});
+
+function finishHUDDrag(e) {
+  if (!hudDrag || e.pointerId !== hudDrag.id) return;
+  hudDrag = null;
+  hudEl.classList.remove('dragging');
+  if (hudEl.hasPointerCapture(e.pointerId)) hudEl.releasePointerCapture(e.pointerId);
+  rememberHUD();
+  e.stopPropagation();
+}
+hudEl.addEventListener('pointerup', finishHUDDrag);
+hudEl.addEventListener('pointercancel', finishHUDDrag);
+hudEl.addEventListener('lostpointercapture', finishHUDDrag);
+
+document.getElementById('hudDrag').addEventListener('keydown', (e) => {
+  const direction = { ArrowLeft: [-1, 0], ArrowRight: [1, 0], ArrowUp: [0, -1], ArrowDown: [0, 1] }[e.key];
+  if (!direction) return;
+  e.preventDefault();
+  e.stopPropagation();
+  const rect = hudEl.getBoundingClientRect();
+  const step = e.shiftKey ? 20 : 5;
+  placeHUD(rect.left + direction[0] * step, rect.top + direction[1] * step);
+  rememberHUD();
+});
+
+function keepHUDVisible() {
+  if (!hudEl.style.left) return;
+  const rect = hudEl.getBoundingClientRect();
+  placeHUD(rect.left, rect.top);
+}
+window.addEventListener('resize', keepHUDVisible);
+new ResizeObserver(keepHUDVisible).observe(hudEl);
 
 let rfb = null;
+let remoteConnected = false;
 let reconnectTimer = null;
 let toastTimer = null;
 let lastContainerClip = '';
+let inputMethodBusy = false;
+let inputMethodTogglePending = false;
+let inputMethodShortcutDown = false;
+
+async function updateRemoteIME(toggle = false) {
+  if (inputMethodBusy) {
+    if (toggle) inputMethodTogglePending = true;
+    return;
+  }
+  inputMethodBusy = true;
+  if (toggle) remoteIME.disabled = true;
+  try {
+    const res = await fetch(inputMethodEndpoint, {
+      method: toggle ? 'POST' : 'GET',
+      cache: 'no-store',
+    });
+    if (!res.ok) throw new Error(await res.text());
+    const state = await res.json();
+    remoteIME.textContent = `${state.active ? '中文' : '英文'} (⌥Z)`;
+    remoteIME.setAttribute('aria-pressed', String(state.active));
+    remoteIME.title = `当前：${state.active ? '中文' : '英文'}；点击或按 Option/Alt+Z 切换虚拟机输入法`;
+  } catch (err) {
+    remoteIME.textContent = '输入法不可用';
+    remoteIME.removeAttribute('aria-pressed');
+    if (toggle) notify('虚拟机输入法切换失败：' + err.message);
+  } finally {
+    inputMethodBusy = false;
+    remoteIME.disabled = false;
+    if (toggle) rfb?.focus();
+    if (inputMethodTogglePending) {
+      inputMethodTogglePending = false;
+      updateRemoteIME(true);
+    }
+  }
+}
+
+window.toggleRemoteIME = () => {
+  if (!rfb || !remoteConnected) {
+    notify('请先连接远程桌面');
+    return;
+  }
+  // Option 的按下事件可能已被 noVNC 改写，切换前释放远端修饰键。
+  rfb.sendKey(0xff7e, 'AltLeft', false);
+  rfb.sendKey(0xfe03, 'AltRight', false);
+  rfb.focus();
+  updateRemoteIME(true);
+};
+
+setInterval(() => {
+  if (!document.hidden && remoteConnected) updateRemoteIME();
+}, 3000);
 
 function notify(msg) {
   toastEl.textContent = msg;
@@ -493,11 +632,14 @@ function connect() {
   rfb.background = '#181715';
 
   rfb.addEventListener('connect', () => {
+    remoteConnected = true;
     setStatus('ok', '已连接');
     rfb.focus();
+    updateRemoteIME();
   });
 
   rfb.addEventListener('disconnect', () => {
+    remoteConnected = false;
     setStatus('fail', '连接断开，重连中...');
     reconnectTimer = setTimeout(connect, 2000);
   });
@@ -545,6 +687,14 @@ window.addEventListener('keydown', (e) => {
   if (imeDock.classList.contains('open') && document.activeElement === imeInput) return;
   if (!rfb) return;
 
+  if (e.altKey && !e.ctrlKey && !e.metaKey && !e.shiftKey && e.code === 'KeyZ') {
+    e.preventDefault();
+    e.stopPropagation();
+    inputMethodShortcutDown = true;
+    if (!e.repeat) toggleRemoteIME();
+    return;
+  }
+
   if (isMac && (e.key === 'Meta' || e.code === 'MetaLeft' || e.code === 'MetaRight')) {
     e.preventDefault();
     e.stopPropagation();
@@ -577,6 +727,12 @@ window.addEventListener('keydown', (e) => {
 }, true);
 
 window.addEventListener('keyup', (e) => {
+  if (e.code === 'KeyZ' && inputMethodShortcutDown) {
+    inputMethodShortcutDown = false;
+    e.preventDefault();
+    e.stopPropagation();
+    return;
+  }
   if (isMac && (e.key === 'Meta' || e.code === 'MetaLeft' || e.code === 'MetaRight')) {
     e.preventDefault();
     e.stopPropagation();
