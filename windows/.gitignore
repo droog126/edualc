@@ -1,0 +1,23 @@
+# Never commit local machine state, guest disks, identities or selected directories.
+/vm/*
+!/vm/Manage.ps1
+!/vm/boot.ps1
+!/vm/ssh_config.example
+/control/mounts/
+/control/previous-copy-version/
+/control/edualc.ico
+/control/src/preview-*.png
+/control/share/share
+/control/tests/local-*/
+*.pid
+*.log
+*.err
+*.out
+*.qcow2
+*.iso
+*.lnk
+*.key
+*.pem
+*.pdb
+*.dll
+*.zip

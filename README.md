@@ -16,7 +16,7 @@
 ![Security](https://img.shields.io/badge/Safety%20Gate-10%2F10%20Fail--Closed-26734d?style=flat-square)
 ![License](https://img.shields.io/badge/License-MIT-c96442?style=flat-square)
 
-[痛点与对比](#-为什么需要-edualc) · [实机界面](#-实机界面预览) · [核心架构](#-系统架构) · [3 分钟上手](#-3-分钟快速上手) · [CLI 速查](#-cli-与第三方客户端接入) · [防封指南](docs/ANTI_BAN_GUIDE.md)
+[痛点与对比](#-为什么需要-edualc) · [实机界面](#-实机界面预览) · [Windows 控制中心](windows/README.md) · [核心架构](#-系统架构) · [3 分钟上手](#-3-分钟快速上手) · [CLI 速查](#-cli-与第三方客户端接入) · [防封指南](docs/ANTI_BAN_GUIDE.md)
 
 <br />
 
@@ -40,6 +40,25 @@
 ---
 
 ## 📸 实机界面预览
+
+### Windows 控制中心与多目录共享
+
+在 Windows 上使用本机 Debian 虚拟机时，可以从 **edualc 控制中心** 启动或关闭环境，打开桌面、控制台、终端和浏览器。选择 **管理共享 → 批量添加**，即可把多个 Windows 文件夹分别挂到 `/workspace/project/` 下。
+
+<p align="center">
+  <a href="windows/images/control-center.png"><img src="windows/images/control-center.png" width="48%" alt="Windows 控制中心，显示服务、四个入口和共享路径" /></a>
+  <a href="windows/images/shared-folders.png"><img src="windows/images/shared-folders.png" width="48%" alt="分别管理三个共享目录的读写权限和连接状态" /></a>
+</p>
+
+| Windows 文件夹示例 | 桌面和终端中的路径 | 权限示例 |
+| --- | --- | --- |
+| `D:\work\client` | `/workspace/project/client` | 读写 |
+| `E:\design\assets` | `/workspace/project/assets` | 只读 |
+| `E:\archive\client` | `/workspace/project/client-2` | 只读 |
+
+新增目录默认只读。**开启读写后，保存、改名和删除会直接作用于 Windows 原文件。** 断开或移除共享会保留原文件。[查看安装步骤、多目录操作和故障排查](windows/README.md)
+
+### Web 控制台与桌面
 
 <div align="center">
   <b>🖥️ 官方 Claude 桌面端（浏览器同源直连 · 独立容器不断线）</b><br />

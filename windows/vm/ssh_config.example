@@ -1,0 +1,12 @@
+Host edualc-local
+    HostName 127.0.0.1
+    Port 22837
+    User edualc
+    IdentityFile ~/.ssh/edualc-local
+    IdentitiesOnly yes
+    BatchMode yes
+    StrictHostKeyChecking yes
+    ForwardAgent no
+    ConnectTimeout 6
+    ServerAliveInterval 20
+    ServerAliveCountMax 3
