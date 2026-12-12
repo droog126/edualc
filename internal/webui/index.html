@@ -544,7 +544,7 @@
                   <label style="margin-top:0">模式</label>
                   <select id="polMode">
                     <option value="dynamic">动态 IP（按范围约束）</option>
-                    <option value="static">静态 IP（严格锁定单一 IPv4）</option>
+                    <option value="static">静态 IP（严格锁定单一 IPv4 / IPv6）</option>
                   </select>
                 </div>
                 <div>
@@ -559,7 +559,7 @@
               </div>
               <div class="grid-2">
                 <div><label>国家代码</label><input id="polCountry" placeholder="US" /></div>
-                <div><label>固定 IPv4</label><input id="polIP" placeholder="静态模式时使用" /></div>
+                <div><label>固定 IP (v4/v6)</label><input id="polIP" placeholder="静态模式时使用（支持 IPv4 或 IPv6）" /></div>
               </div>
               <div class="grid-2">
                 <div><label>州 / 省</label><input id="polRegion" placeholder="California" /></div>
@@ -574,19 +574,23 @@
           <div class="sheet" style="margin-bottom:0">
             <div class="sheet-head"><span class="sheet-title">导入订阅 / 静态代理 / 链式落地</span></div>
             <div class="sheet-body">
-              <label style="margin-top:0">Clash / Mihomo 订阅地址</label>
+              <label style="margin-top:0">Clash / Mihomo 订阅地址（若已导入订阅，留空可直接更新下方落地与 IPv6 开关）</label>
               <input id="subUrl" placeholder="https://..." />
-              <label>链式落地静态代理（可选，机场前置 → 住宅落地）</label>
-              <input id="landingUrl" placeholder="socks5://user:pass@ip:port" />
-              <label>或直接粘贴 YAML（留空则拉取上方链接）</label>
+              <label>链式落地静态代理（可选，机场前置 → 住宅/纯 IPv6 VPS 落地）</label>
+              <input id="landingUrl" placeholder="socks5://user:pass@[2600:...]:1080 或 ip:port" />
+              <label>或直接粘贴 YAML（留空则拉取上方链接或沿用已导入订阅）</label>
               <textarea id="rawYaml" placeholder="proxies: ..." style="min-height:60px"></textarea>
-              <div class="row" style="margin-top:10px;justify-content:space-between">
+              <div class="row" style="margin-top:10px;justify-content:space-between;flex-wrap:wrap;gap:8px">
+                <label style="margin:0;display:inline-flex;align-items:center;gap:6px;cursor:pointer;font-size:12px;color:var(--ink)">
+                  <input type="checkbox" id="allowProxyIPv6" style="width:auto" />
+                  <span>允许代理隧道纯 IPv6 出口（容器仍物理阻断直连 IPv6）</span>
+                </label>
                 <button class="btn primary sm" onclick="applySub()">导入并清洗规则</button>
               </div>
               <div style="border-top:1px solid var(--line);margin:14px 0 0;padding-top:12px">
-                <label style="margin-top:0">单个静态代理（SOCKS5 / HTTP）</label>
+                <label style="margin-top:0">单个静态代理（SOCKS5 / HTTP，支持纯 IPv6 落地或本机隧道）</label>
                 <div class="row">
-                  <input id="staticUrl" placeholder="socks5://user:pass@1.2.3.4:1080" style="flex:1" />
+                  <input id="staticUrl" placeholder="socks5://user:pass@[2600:...]:1080 或 host.docker.internal:1080" style="flex:1" />
                   <button class="btn sm" onclick="applyStatic()">应用</button>
                 </div>
               </div>
@@ -1237,6 +1241,10 @@ function render(data) {
   if (gw.subscription_url) document.getElementById('subUrl').placeholder = '已配置（脱敏）：' + gw.subscription_url;
   if (gw.landing_proxy_url) document.getElementById('landingUrl').placeholder = '已配置（脱敏）：' + gw.landing_proxy_url;
   if (gw.static_proxy_url) document.getElementById('staticUrl').placeholder = '已配置（脱敏）：' + gw.static_proxy_url;
+  if (!editingForm) {
+    const ipv6Box = document.getElementById('allowProxyIPv6');
+    if (ipv6Box) ipv6Box.checked = !!gw.proxy_ipv6_allowed;
+  }
 
   renderNodes();
   renderAccounts();
@@ -1889,7 +1897,8 @@ async function applySub() {
       body: JSON.stringify({
         subscription_url: document.getElementById('subUrl').value.trim(),
         raw_yaml: document.getElementById('rawYaml').value,
-        landing_proxy_url: document.getElementById('landingUrl').value.trim()
+        landing_proxy_url: document.getElementById('landingUrl').value.trim(),
+        allow_proxy_ipv6: !!document.getElementById('allowProxyIPv6')?.checked
       })
     }));
     toast('订阅已应用');
@@ -1898,7 +1907,13 @@ async function applySub() {
 
 async function applyStatic() {
   try {
-    render(await req('/admin/proxy/static', {method: 'POST', body: JSON.stringify({proxy_url: document.getElementById('staticUrl').value.trim()})}));
+    render(await req('/admin/proxy/static', {
+      method: 'POST',
+      body: JSON.stringify({
+        proxy_url: document.getElementById('staticUrl').value.trim(),
+        allow_proxy_ipv6: !!document.getElementById('allowProxyIPv6')?.checked
+      })
+    }));
     toast('静态代理已应用');
   } catch (e) { toast(e.message); }
 }

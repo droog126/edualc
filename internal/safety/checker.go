@@ -180,10 +180,11 @@ func (c *Checker) RunAll(ctx context.Context) Report {
 	gwStatus, failClosedCheck := c.checkGatewayFailClosed(ctx)
 	rep.Checks = append(rep.Checks, failClosedCheck)
 
-	// 5. proxy_transport: Query public IPv4 strictly via gateway proxy.
+	// 5. proxy_transport: Query public IPv4 (or IPv6 when proxy IPv6 mode is enabled) strictly via gateway proxy.
 	client, clientErr := c.proxyHTTPClient()
 	var exitIP string
 	var proxyCheck Check
+	allowProxyIPv6 := gwStatus != nil && gwStatus.ProxyIPv6Allowed
 	if clientErr != nil {
 		proxyCheck = Check{
 			ID:        "proxy_transport",
@@ -195,7 +196,7 @@ func (c *Checker) RunAll(ctx context.Context) Report {
 			CheckedAt: time.Now().UTC(),
 		}
 	} else {
-		ip, err := exitpolicy.QueryExitIP(ctx, client)
+		ip, err := exitpolicy.QueryExitIPWithOptions(ctx, client, allowProxyIPv6)
 		if err != nil {
 			proxyCheck = Check{
 				ID:        "proxy_transport",
@@ -212,12 +213,16 @@ func (c *Checker) RunAll(ctx context.Context) Report {
 			if gwStatus != nil && gwStatus.SelectedNode != "" {
 				nodeInfo = "（节点: " + gwStatus.SelectedNode + "）"
 			}
+			ipKind := "IPv4"
+			if parsed, ok := exitpolicy.ParsePublicIP(exitIP); ok && parsed.Is6() {
+				ipKind = "IPv6"
+			}
 			proxyCheck = Check{
 				ID:        "proxy_transport",
 				Title:     "代理通道连接",
 				State:     exitpolicy.Passed,
 				Critical:  true,
-				Evidence:  fmt.Sprintf("通过隔离代理取得公网 IPv4: %s%s", exitIP, nodeInfo),
+				Evidence:  fmt.Sprintf("通过隔离代理取得公网 %s: %s%s", ipKind, exitIP, nodeInfo),
 				CheckedAt: time.Now().UTC(),
 			}
 		}
@@ -411,10 +416,10 @@ func (c *Checker) checkGatewayFailClosed(ctx context.Context) (*mihomo.Status, C
 			CheckedAt: time.Now().UTC(),
 		}
 	}
-	if !st.ZeroDirectRules || !st.IPv6Disabled {
+	if !st.ZeroDirectRules || (!st.IPv6Disabled && !st.ProxyIPv6Allowed) {
 		return st, Check{
 			ID: "fail_closed", Title: "代理故障断网 (零 DIRECT)", State: exitpolicy.Failed, Critical: true,
-			Evidence: "gateway 未满足零 DIRECT 与 IPv6 禁用约束",
+			Evidence: "gateway 未满足零 DIRECT 与 IPv6 隔离约束",
 			Remedy:   "请通过面板重新应用订阅以重新清洗规则",
 			CheckedAt: time.Now().UTC(),
 		}
@@ -423,9 +428,13 @@ func (c *Checker) checkGatewayFailClosed(ctx context.Context) (*mihomo.Status, C
 	if st.ChainEnabled {
 		chainNote = "链式代理（前置节点 → 静态落地）"
 	}
+	ipv6Note := "IPv6 已禁用"
+	if st.ProxyIPv6Allowed {
+		ipv6Note = "仅允许经代理隧道 IPv6 出口"
+	}
 	return st, Check{
 		ID: "fail_closed", Title: "代理故障断网 (零 DIRECT)", State: exitpolicy.Passed, Critical: true,
-		Evidence: fmt.Sprintf("Mihomo 运行中（%s，零 DIRECT 规则，IPv6 已禁用，无直连回退）", chainNote),
+		Evidence: fmt.Sprintf("Mihomo 运行中（%s，零 DIRECT 规则，%s，无直连回退）", chainNote, ipv6Note),
 		CheckedAt: time.Now().UTC(),
 	}
 }

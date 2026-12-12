@@ -64,6 +64,15 @@ print("账号池   :", ", ".join(accs) or "无")
       shift
       exec python3 "${ROOT_DIR}/scripts/batch-resume.py" --account "$ACCOUNT" "$@"
       ;;
+    acp)
+      shift
+      if ! curl -sf "http://127.0.0.1:${PORT}/health" >/dev/null 2>&1; then
+        echo "[edualc] 安全门控未放行，已拒绝启动 ACP 代理。运行 'edualc status' 或打开 http://127.0.0.1:${PORT}/ui 查看原因。" >&2
+        exit 1
+      fi
+      exec docker exec -i -e "ACCOUNT=${ACCOUNT}" \
+        mini-cage-relay /usr/local/bin/airlock-shell.sh /usr/local/bin/node /usr/local/bin/claude-code-acp "$@"
+      ;;
     -h|--help)
       cat <<'EOF'
 edualc — 宿主机直连隔离容器终端
@@ -71,6 +80,7 @@ edualc — 宿主机直连隔离容器终端
 用法：
   edualc                     进入隔离容器 /workspace 交互终端（原生终端手感）
   edualc claude [参数...]     直接在隔离容器内运行官方 claude CLI
+  edualc acp [参数...]        在隔离容器内启动官方 ACP (Agent Client Protocol) stdio 代理（供 Zed / IDE 接入）
   edualc login [账号名]       在隔离环境内执行 claude auth login
   edualc resume [参数...]     外置批量续跑中断的 Claude Desktop 会话（--list / --all / --watch）
   edualc browser [URL]       在隔离浏览器中打开指定网址

@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"net/netip"
 	"net/url"
 	"os"
 	"os/exec"
@@ -37,16 +38,17 @@ var forbiddenProxyNames = map[string]bool{
 }
 
 type State struct {
-	Mode            string    `json:"mode"` // "unconfigured" | "static" | "subscription" | "manual_yaml"
-	SubscriptionURL string    `json:"subscription_url,omitempty"`
-	StaticProxyURL  string    `json:"static_proxy_url,omitempty"`
-	LandingProxyURL string    `json:"landing_proxy_url,omitempty"`
-	SelectedNode    string    `json:"selected_node,omitempty"`
-	Nodes           []string  `json:"nodes"`
-	ChainEnabled    bool      `json:"chain_enabled"`
-	ZeroDirectRules bool      `json:"zero_direct_rules"`
-	IPv6Disabled    bool      `json:"ipv6_disabled"`
-	UpdatedAt       time.Time `json:"updated_at"`
+	Mode             string    `json:"mode"` // "unconfigured" | "static" | "subscription" | "manual_yaml"
+	SubscriptionURL  string    `json:"subscription_url,omitempty"`
+	StaticProxyURL   string    `json:"static_proxy_url,omitempty"`
+	LandingProxyURL  string    `json:"landing_proxy_url,omitempty"`
+	SelectedNode     string    `json:"selected_node,omitempty"`
+	Nodes            []string  `json:"nodes"`
+	ChainEnabled     bool      `json:"chain_enabled"`
+	ZeroDirectRules  bool      `json:"zero_direct_rules"`
+	IPv6Disabled     bool      `json:"ipv6_disabled"`
+	ProxyIPv6Allowed bool      `json:"proxy_ipv6_allowed,omitempty"`
+	UpdatedAt        time.Time `json:"updated_at"`
 }
 
 type Status struct {
@@ -60,18 +62,39 @@ type Status struct {
 }
 
 type Manager struct {
-	mu             sync.Mutex
-	dataDir        string
-	binaryPath     string
-	mihomoVersion  string
-	mixedPort      int
-	controllerAddr string
-	state          State
-	rawProxies     []map[string]any
-	cmd            *exec.Cmd
-	running        bool
-	lastError      string
-	httpClient     *http.Client
+	mu                    sync.Mutex
+	dataDir               string
+	binaryPath            string
+	mihomoVersion         string
+	mixedPort             int
+	controllerAddr        string
+	defaultAllowProxyIPv6 bool
+	state                 State
+	rawProxies            []map[string]any
+	cmd                   *exec.Cmd
+	running               bool
+	lastError             string
+	httpClient            *http.Client
+}
+
+func (m *Manager) SetDefaultAllowProxyIPv6(allow bool) {
+	m.mu.Lock()
+	m.defaultAllowProxyIPv6 = allow
+	m.mu.Unlock()
+}
+
+func isIPv6Host(host string) bool {
+	addr, err := netip.ParseAddr(strings.TrimSpace(host))
+	return err == nil && addr.Is6() && !addr.Is4In6()
+}
+
+// URLUsesIPv6 reports whether rawURL has a literal IPv6 host (e.g. socks5://user:pass@[2600:...]:1080).
+func URLUsesIPv6(rawURL string) bool {
+	u, err := url.Parse(strings.TrimSpace(rawURL))
+	if err != nil {
+		return false
+	}
+	return isIPv6Host(u.Hostname())
 }
 
 func NewManager(dataDir, binaryPath string, mixedPort int, controllerAddr string) *Manager {
@@ -254,13 +277,28 @@ func ExtractProxiesFromClashYAML(rawYAML []byte) ([]map[string]any, error) {
 
 // BuildSanitizedConfig builds a strict fail-closed Mihomo config with ZERO DIRECT rules.
 func BuildSanitizedConfig(proxies []map[string]any, landingProxyURL string, mixedPort int, controllerAddr string) ([]byte, []string, bool, error) {
+	out, names, chain, _, err := BuildSanitizedConfigWithOptions(proxies, landingProxyURL, mixedPort, controllerAddr, false)
+	return out, names, chain, err
+}
+
+// BuildSanitizedConfigWithOptions builds a strict fail-closed Mihomo config with ZERO DIRECT rules,
+// optionally enabling IPv6 strictly inside the proxy tunnel (for pure-IPv6 landing/upstream VPS).
+func BuildSanitizedConfigWithOptions(proxies []map[string]any, landingProxyURL string, mixedPort int, controllerAddr string, allowProxyIPv6 bool) ([]byte, []string, bool, bool, error) {
 	if len(proxies) == 0 {
-		return nil, nil, false, errors.New("至少需要一个有效代理节点")
+		return nil, nil, false, false, errors.New("至少需要一个有效代理节点")
 	}
+	landingProxyURL = strings.TrimSpace(landingProxyURL)
+	effectiveIPv6 := allowProxyIPv6 || URLUsesIPv6(landingProxyURL)
+	if !effectiveIPv6 && len(proxies) == 1 {
+		if srv, ok := proxies[0]["server"].(string); ok && isIPv6Host(srv) {
+			effectiveIPv6 = true
+		}
+	}
+
 	finalProxies := make([]map[string]any, 0, len(proxies)+1)
 	nodeNames := make([]string, 0, len(proxies))
 	for _, p := range proxies {
-		cloned := make(map[string]any, len(p))
+		cloned := make(map[string]any, len(p)+1)
 		for k, v := range p {
 			cloned[k] = v
 		}
@@ -269,20 +307,28 @@ func BuildSanitizedConfig(proxies []map[string]any, landingProxyURL string, mixe
 			continue
 		}
 		cloned["udp"] = false
+		if effectiveIPv6 {
+			srv, _ := cloned["server"].(string)
+			if !isIPv6Host(srv) {
+				if _, hasIPVer := cloned["ip-version"]; !hasIPVer {
+					// Prefer IPv4 when dialing front proxy domains over Docker's IPv4 public_net.
+					cloned["ip-version"] = "ipv4-prefer"
+				}
+			}
+		}
 		finalProxies = append(finalProxies, cloned)
 		nodeNames = append(nodeNames, name)
 	}
 	if len(nodeNames) == 0 {
-		return nil, nil, false, errors.New("清洗后无可用代理节点")
+		return nil, nil, false, false, errors.New("清洗后无可用代理节点")
 	}
 
 	var groups []map[string]any
 	chainEnabled := false
-	landingProxyURL = strings.TrimSpace(landingProxyURL)
 	if landingProxyURL != "" {
 		landingNode, err := ParseProxyURL(LandingNodeName, landingProxyURL)
 		if err != nil {
-			return nil, nil, false, fmt.Errorf("落地链式代理配置无效: %w", err)
+			return nil, nil, false, false, fmt.Errorf("落地链式代理配置无效: %w", err)
 		}
 		landingNode["dialer-proxy"] = FrontGroupName
 		finalProxies = append(finalProxies, landingNode)
@@ -316,7 +362,7 @@ func BuildSanitizedConfig(proxies []map[string]any, landingProxyURL string, mixe
 		"bind-address":        "*",
 		"mode":                "rule",
 		"log-level":           "warning",
-		"ipv6":                false,
+		"ipv6":                effectiveIPv6,
 		"external-controller": controllerAddr,
 		"proxies":             finalProxies,
 		"proxy-groups":        groups,
@@ -326,9 +372,9 @@ func BuildSanitizedConfig(proxies []map[string]any, landingProxyURL string, mixe
 	}
 	out, err := yaml.Marshal(cfg)
 	if err != nil {
-		return nil, nil, false, err
+		return nil, nil, false, false, err
 	}
-	return out, nodeNames, chainEnabled, nil
+	return out, nodeNames, chainEnabled, effectiveIPv6, nil
 }
 
 // FetchSubscription downloads a Clash/Mihomo YAML subscription URL from gateway's public network.
@@ -358,20 +404,49 @@ func (m *Manager) FetchSubscription(ctx context.Context, subURL string) ([]byte,
 }
 
 func (m *Manager) ApplyStaticProxy(ctx context.Context, proxyURL string) (Status, error) {
+	return m.ApplyStaticProxyWithOptions(ctx, proxyURL, nil)
+}
+
+func (m *Manager) ApplyStaticProxyWithOptions(ctx context.Context, proxyURL string, allowProxyIPv6 *bool) (Status, error) {
 	node, err := ParseProxyURL(StaticNodeName, proxyURL)
 	if err != nil {
 		return m.Status(), err
 	}
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	return m.applyLocked(ctx, []map[string]any{node}, "static", "", proxyURL, "")
+	allow := m.defaultAllowProxyIPv6
+	if allowProxyIPv6 != nil {
+		allow = *allowProxyIPv6
+	}
+	return m.applyLocked(ctx, []map[string]any{node}, "static", "", proxyURL, "", allow)
 }
 
 func (m *Manager) ApplySubscription(ctx context.Context, subURL, rawYAML, landingProxyURL string) (Status, error) {
+	return m.ApplySubscriptionWithOptions(ctx, subURL, rawYAML, landingProxyURL, nil)
+}
+
+func (m *Manager) ApplySubscriptionWithOptions(ctx context.Context, subURL, rawYAML, landingProxyURL string, allowProxyIPv6 *bool) (Status, error) {
+	subURL = strings.TrimSpace(subURL)
+	rawYAML = strings.TrimSpace(rawYAML)
+
+	// Allow updating landing proxy / IPv6 mode in-place using already persisted subscription nodes.
+	if subURL == "" && rawYAML == "" {
+		m.mu.Lock()
+		defer m.mu.Unlock()
+		if len(m.rawProxies) == 0 || (m.state.Mode != "subscription" && m.state.Mode != "manual_yaml") {
+			return m.statusLocked(), errors.New("订阅链接必须以 http:// 或 https:// 开头（或直接粘贴 YAML）")
+		}
+		allow := m.state.ProxyIPv6Allowed || m.defaultAllowProxyIPv6
+		if allowProxyIPv6 != nil {
+			allow = *allowProxyIPv6
+		}
+		return m.applyLocked(ctx, m.rawProxies, m.state.Mode, m.state.SubscriptionURL, "", landingProxyURL, allow)
+	}
+
 	var data []byte
 	var err error
 	mode := "manual_yaml"
-	if strings.TrimSpace(rawYAML) != "" {
+	if rawYAML != "" {
 		data = []byte(rawYAML)
 	} else {
 		mode = "subscription"
@@ -386,11 +461,15 @@ func (m *Manager) ApplySubscription(ctx context.Context, subURL, rawYAML, landin
 	}
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	return m.applyLocked(ctx, proxies, mode, subURL, "", landingProxyURL)
+	allow := m.defaultAllowProxyIPv6
+	if allowProxyIPv6 != nil {
+		allow = *allowProxyIPv6
+	}
+	return m.applyLocked(ctx, proxies, mode, subURL, "", landingProxyURL, allow)
 }
 
-func (m *Manager) applyLocked(ctx context.Context, proxies []map[string]any, mode, subURL, staticURL, landingURL string) (Status, error) {
-	yamlBytes, nodeNames, chainEnabled, err := BuildSanitizedConfig(proxies, landingURL, m.mixedPort, m.controllerAddr)
+func (m *Manager) applyLocked(ctx context.Context, proxies []map[string]any, mode, subURL, staticURL, landingURL string, allowProxyIPv6 bool) (Status, error) {
+	yamlBytes, nodeNames, chainEnabled, ipv6Enabled, err := BuildSanitizedConfigWithOptions(proxies, landingURL, m.mixedPort, m.controllerAddr, allowProxyIPv6)
 	if err != nil {
 		return m.statusLocked(), err
 	}
@@ -409,16 +488,17 @@ func (m *Manager) applyLocked(ctx context.Context, proxies []map[string]any, mod
 	}
 	m.rawProxies = proxies
 	m.state = State{
-		Mode:            mode,
-		SubscriptionURL: subURL,
-		StaticProxyURL:  staticURL,
-		LandingProxyURL: landingURL,
-		SelectedNode:    selected,
-		Nodes:           nodeNames,
-		ChainEnabled:    chainEnabled,
-		ZeroDirectRules: true,
-		IPv6Disabled:    true,
-		UpdatedAt:       time.Now().UTC(),
+		Mode:             mode,
+		SubscriptionURL:  subURL,
+		StaticProxyURL:   staticURL,
+		LandingProxyURL:  landingURL,
+		SelectedNode:     selected,
+		Nodes:            nodeNames,
+		ChainEnabled:     chainEnabled,
+		ZeroDirectRules:  true,
+		IPv6Disabled:     !ipv6Enabled,
+		ProxyIPv6Allowed: ipv6Enabled,
+		UpdatedAt:        time.Now().UTC(),
 	}
 	if err := m.savePersisted(); err != nil {
 		return m.statusLocked(), err
@@ -441,15 +521,26 @@ func (m *Manager) StartIfConfigured(ctx context.Context) error {
 	if m.state.Mode == "unconfigured" {
 		return nil
 	}
+	needRebuild := false
 	if _, err := os.Stat(m.configPath()); err != nil {
+		needRebuild = true
+	}
+	wantIPv6 := m.state.ProxyIPv6Allowed || m.defaultAllowProxyIPv6
+	if wantIPv6 && !m.state.ProxyIPv6Allowed {
+		needRebuild = true
+	}
+	if needRebuild {
 		if len(m.rawProxies) > 0 {
-			yamlBytes, _, _, bErr := BuildSanitizedConfig(m.rawProxies, m.state.LandingProxyURL, m.mixedPort, m.controllerAddr)
+			yamlBytes, _, _, ipv6Enabled, bErr := BuildSanitizedConfigWithOptions(m.rawProxies, m.state.LandingProxyURL, m.mixedPort, m.controllerAddr, wantIPv6)
 			if bErr != nil {
 				return bErr
 			}
 			_ = os.WriteFile(m.configPath(), yamlBytes, 0o600)
+			m.state.ProxyIPv6Allowed = ipv6Enabled
+			m.state.IPv6Disabled = !ipv6Enabled
+			_ = m.savePersisted()
 		} else {
-			return err
+			return errors.New("已保存的代理节点列表为空，请重新导入代理配置")
 		}
 	}
 	if err := m.restartMihomoLocked(ctx); err != nil {

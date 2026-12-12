@@ -16,20 +16,37 @@ import (
 
 // QueryExitIP fetches the public IPv4 observed through a proxy-only HTTP client.
 func QueryExitIP(ctx context.Context, client *http.Client) (string, error) {
-	endpoints := []struct {
+	return QueryExitIPWithOptions(ctx, client, false)
+}
+
+// QueryExitIPWithOptions fetches the public IPv4 (or IPv6 when allowIPv6 is true) observed through a proxy-only HTTP client.
+func QueryExitIPWithOptions(ctx context.Context, client *http.Client, allowIPv6 bool) (string, error) {
+	type probeEndpoint struct {
 		name string
 		url  string
-	}{
-		{"icanhazip", "https://ipv4.icanhazip.com/"},
-		{"ipify", "https://api.ipify.org/"},
-		{"ifconfig.me", "https://ifconfig.me/ip"},
+	}
+	var endpoints []probeEndpoint
+	if allowIPv6 {
+		endpoints = []probeEndpoint{
+			{"icanhazip", "https://icanhazip.com/"},
+			{"api64.ipify", "https://api64.ipify.org/"},
+			{"ipv6.icanhazip", "https://ipv6.icanhazip.com/"},
+			{"api6.ipify", "https://api6.ipify.org/"},
+			{"ifconfig.me", "https://ifconfig.me/ip"},
+		}
+	} else {
+		endpoints = []probeEndpoint{
+			{"icanhazip", "https://ipv4.icanhazip.com/"},
+			{"ipify", "https://api.ipify.org/"},
+			{"ifconfig.me", "https://ifconfig.me/ip"},
+		}
 	}
 	var errs []string
 	for _, ep := range endpoints {
 		if ctx.Err() != nil {
 			break
 		}
-		ip, err := fetchPlainIP(ctx, client, ep.url)
+		ip, err := fetchPlainIP(ctx, client, ep.url, allowIPv6)
 		if err == nil {
 			return ip, nil
 		}
@@ -38,10 +55,14 @@ func QueryExitIP(ctx context.Context, client *http.Client) (string, error) {
 	if ctx.Err() != nil {
 		return "", ctx.Err()
 	}
-	return "", fmt.Errorf("通过代理查询公网 IPv4 失败（%s）", strings.Join(errs, "；"))
+	family := "IPv4"
+	if allowIPv6 {
+		family = "IPv4/IPv6"
+	}
+	return "", fmt.Errorf("通过代理查询公网 %s 失败（%s）", family, strings.Join(errs, "；"))
 }
 
-func fetchPlainIP(ctx context.Context, client *http.Client, endpoint string) (string, error) {
+func fetchPlainIP(ctx context.Context, client *http.Client, endpoint string, allowIPv6 bool) (string, error) {
 	reqCtx, cancel := context.WithTimeout(ctx, 8*time.Second)
 	defer cancel()
 	req, err := http.NewRequestWithContext(reqCtx, http.MethodGet, endpoint, nil)
@@ -62,28 +83,40 @@ func fetchPlainIP(ctx context.Context, client *http.Client, endpoint string) (st
 		return "", err
 	}
 	addr, err := netip.ParseAddr(strings.TrimSpace(string(body)))
-	if err != nil || !addr.Is4() || !addr.IsGlobalUnicast() || addr.IsPrivate() {
+	if err != nil {
+		return "", errors.New("返回内容不是有效公网 IP")
+	}
+	addr = addr.Unmap()
+	if !addr.IsGlobalUnicast() || addr.IsPrivate() {
+		return "", errors.New("返回内容不是有效公网 IP")
+	}
+	if !allowIPv6 && !addr.Is4() {
 		return "", errors.New("返回内容不是有效公网 IPv4")
 	}
 	return addr.String(), nil
 }
 
-// Lookup queries geolocation for a measured exit IPv4 via the proxy-only HTTP client.
+// Lookup queries geolocation for a measured exit IPv4 or IPv6 via the proxy-only HTTP client.
 func Lookup(ctx context.Context, client *http.Client, ipStr string) (Location, error) {
-	addr := net.ParseIP(strings.TrimSpace(ipStr))
-	if addr == nil || addr.To4() == nil {
-		return Location{}, errors.New("无效的 IPv4 地址")
+	parsed, ok := ParsePublicIP(ipStr)
+	if !ok {
+		return Location{}, errors.New("无效的公网 IPv4 / IPv6 地址")
+	}
+	canonical := parsed.String()
+	addr := net.ParseIP(canonical)
+	if addr == nil {
+		return Location{}, errors.New("无效的公网 IPv4 / IPv6 地址")
 	}
 	providers := []struct {
 		name           string
 		url            string
 		requireSuccess bool
 	}{
-		{"ipwho.is", "https://ipwho.is/" + addr.String() + "?fields=success,ip,country,country_code,region,region_code,city,timezone.id,connection.isp,connection.asn", true},
-		{"IP.SB", "https://api.ip.sb/geoip/" + addr.String(), false},
-		{"ipwhois.app", "https://ipwhois.app/json/" + addr.String(), true},
-		{"GeoJS", "https://get.geojs.io/v1/ip/geo/" + addr.String() + ".json", false},
-		{"ipapi.co", "https://ipapi.co/" + addr.String() + "/json/", false},
+		{"ipwho.is", "https://ipwho.is/" + canonical + "?fields=success,ip,country,country_code,region,region_code,city,timezone.id,connection.isp,connection.asn", true},
+		{"IP.SB", "https://api.ip.sb/geoip/" + canonical, false},
+		{"ipwhois.app", "https://ipwhois.app/json/" + canonical, true},
+		{"GeoJS", "https://get.geojs.io/v1/ip/geo/" + canonical + ".json", false},
+		{"ipapi.co", "https://ipapi.co/" + canonical + "/json/", false},
 	}
 	var errs []string
 	for _, p := range providers {

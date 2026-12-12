@@ -19,6 +19,7 @@ fi
 mkdir -p workspace data/runtime/shims data/shared-tmp data/accounts data/config data/gateway data/desktop
 
 ./scripts/hostexec.sh start
+./scripts/ipv6-bridge.sh start
 docker compose up -d --build gateway relay desktop
 
 PORT="$(grep -E '^HOST_PORT=' .env | cut -d= -f2 || true)"

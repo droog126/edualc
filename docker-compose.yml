@@ -17,6 +17,7 @@ services:
       SUBSCRIPTION_URL: ${SUBSCRIPTION_URL:-}
       LANDING_PROXY_URL: ${LANDING_PROXY_URL:-}
       UPSTREAM_PROXY: ${UPSTREAM_PROXY:-}
+      ALLOW_PROXY_IPV6: ${ALLOW_PROXY_IPV6:-false}
     extra_hosts:
       - "host.docker.internal:host-gateway"
     ports:

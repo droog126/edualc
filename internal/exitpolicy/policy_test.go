@@ -60,3 +60,42 @@ func TestPolicyEvaluateStaticAndDynamic(t *testing.T) {
 		t.Fatalf("expected country mismatch fail, got %s", st)
 	}
 }
+
+func TestIPv6ExitPolicyAndCanonicalStaticMatch(t *testing.T) {
+	// Blocked country over IPv6 must fail
+	st, _ := CheckExitCountry("2408:8000::1", &Location{
+		IP: "2408:8000::1", CountryCode: "CN", Country: "China", Timezone: "Asia/Shanghai",
+	})
+	if st != Failed {
+		t.Fatalf("expected CN IPv6 to fail, got %s", st)
+	}
+
+	// Private ULA IPv6 must not be accepted as public exit
+	st, _ = CheckExitCountry("fd00::1", &Location{
+		IP: "fd00::1", CountryCode: "US", Country: "United States", Timezone: "America/Los_Angeles",
+	})
+	if st != Unknown {
+		t.Fatalf("expected ULA IPv6 to return Unknown, got %s", st)
+	}
+
+	// Valid US GCP IPv6 passes with canonicalization
+	loc := &Location{
+		IP:          "2600:1900:4000::1",
+		Country:     "United States",
+		CountryCode: "US",
+		Region:      "Oregon",
+		City:        "The Dalles",
+		Timezone:    "America/Los_Angeles",
+		CheckedAt:   time.Now(),
+	}
+	pStatic := Policy{Mode: "static", IP: "2600:1900:4000:0000:0000:0000:0000:0001"}
+	if err := pStatic.Validate(); err != nil {
+		t.Fatalf("expected valid IPv6 static policy, got error: %v", err)
+	}
+	if st, msg := pStatic.Evaluate(loc.IP, loc); st != Passed {
+		t.Fatalf("expected canonical IPv6 static pass, got %s (%s)", st, msg)
+	}
+	if st, _ := pStatic.Evaluate("2600:1900:4000::2", &Location{IP: "2600:1900:4000::2", CountryCode: "US", Timezone: "America/Los_Angeles"}); st != Failed {
+		t.Fatalf("expected different IPv6 static mismatch fail, got %s", st)
+	}
+}

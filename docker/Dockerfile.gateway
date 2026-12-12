@@ -10,7 +10,8 @@ RUN CGO_ENABLED=0 go build -trimpath -ldflags="-s -w" -o /out/gateway ./cmd/gate
 FROM metacubex/mihomo:latest AS mihomo_bin
 
 FROM alpine:3.21
-RUN apk add --no-cache ca-certificates tzdata
+RUN sed -i 's|dl-cdn.alpinelinux.org|mirrors.aliyun.com|g' /etc/apk/repositories \
+    && apk add --no-cache ca-certificates tzdata
 COPY --from=mihomo_bin /mihomo /usr/local/bin/mihomo
 COPY --from=builder /out/gateway /usr/local/bin/gateway
 RUN mkdir -p /data/gateway

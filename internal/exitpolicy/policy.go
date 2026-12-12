@@ -39,10 +39,23 @@ const (
 type Policy struct {
 	Mode        string `json:"mode"`                   // "dynamic" | "static"
 	Scope       string `json:"scope"`                  // "any" | "country" | "region" | "city"
-	IP          string `json:"ip,omitempty"`           // bound public IPv4 when Mode == "static"
+	IP          string `json:"ip,omitempty"`           // bound public IPv4 or IPv6 when Mode == "static"
 	CountryCode string `json:"country_code,omitempty"` // ISO 3166-1 alpha-2, e.g. US, JP, SG
 	Region      string `json:"region,omitempty"`
 	City        string `json:"city,omitempty"`
+}
+
+// ParsePublicIP parses a global unicast, non-private IPv4 or IPv6 address (unmapping IPv4-in-IPv6).
+func ParsePublicIP(ipStr string) (netip.Addr, bool) {
+	addr, err := netip.ParseAddr(strings.TrimSpace(ipStr))
+	if err != nil {
+		return netip.Addr{}, false
+	}
+	addr = addr.Unmap()
+	if (!addr.Is4() && !addr.Is6()) || !addr.IsGlobalUnicast() || addr.IsPrivate() {
+		return netip.Addr{}, false
+	}
+	return addr, true
 }
 
 type Location struct {
@@ -88,6 +101,9 @@ func (p Policy) Normalized() Policy {
 		p.Scope = "country"
 	}
 	p.IP = strings.TrimSpace(p.IP)
+	if addr, ok := ParsePublicIP(p.IP); ok {
+		p.IP = addr.String()
+	}
 	p.CountryCode = strings.ToUpper(strings.TrimSpace(p.CountryCode))
 	p.Region = strings.Join(strings.Fields(p.Region), " ")
 	p.City = strings.Join(strings.Fields(p.City), " ")
@@ -105,9 +121,8 @@ func (p Policy) Validate() error {
 		return errors.New("动态出口范围必须为 any / country / region / city")
 	}
 	if p.IP != "" {
-		addr, err := netip.ParseAddr(p.IP)
-		if err != nil || !addr.Is4() || !addr.IsGlobalUnicast() || addr.IsPrivate() {
-			return errors.New("静态出口必须是有效的公网 IPv4 地址")
+		if _, ok := ParsePublicIP(p.IP); !ok {
+			return errors.New("静态出口必须是有效的公网 IPv4 或 IPv6 地址")
 		}
 	}
 	if p.CountryCode != "" && !countryCodeRe.MatchString(p.CountryCode) {
@@ -147,21 +162,27 @@ func (p Policy) BindFrom(loc Location) Policy {
 	return p.Normalized()
 }
 
-// CheckExitCountry enforces mandatory non-mainland and Anthropic-supported region rules.
+// CheckExitCountry enforces mandatory non-mainland and Anthropic-supported region rules for IPv4 & IPv6 exits.
 func CheckExitCountry(ip string, loc *Location) (State, string) {
-	addr, err := netip.ParseAddr(strings.TrimSpace(ip))
-	if err != nil || !addr.Is4() || !addr.IsGlobalUnicast() || addr.IsPrivate() {
-		return Unknown, "尚未取得有效公网 IPv4 出口地址"
+	addr, ok := ParsePublicIP(ip)
+	if !ok {
+		return Unknown, "尚未取得有效公网出口 IP 地址"
 	}
-	if mainlandListErr != nil {
-		return Unknown, "大陆 IPv4 网段库加载失败，保持熔断"
-	}
-	for _, prefix := range mainlandPrefixes {
-		if prefix.Contains(addr) {
-			return Failed, fmt.Sprintf("出口 IP %s 命中中国大陆网段，禁止放行", addr.String())
+	if addr.Is4() {
+		if mainlandListErr != nil {
+			return Unknown, "大陆 IPv4 网段库加载失败，保持熔断"
+		}
+		for _, prefix := range mainlandPrefixes {
+			if prefix.Contains(addr) {
+				return Failed, fmt.Sprintf("出口 IP %s 命中中国大陆网段，禁止放行", addr.String())
+			}
 		}
 	}
-	if loc == nil || loc.IP != addr.String() {
+	if loc == nil {
+		return Unknown, "未能确认出口 IP 归属国家与地区，保持熔断"
+	}
+	locAddr, locOK := ParsePublicIP(loc.IP)
+	if !locOK || locAddr != addr {
 		return Unknown, "未能确认出口 IP 归属国家与地区，保持熔断"
 	}
 	cc := strings.ToUpper(strings.TrimSpace(loc.CountryCode))
@@ -185,11 +206,15 @@ func (p Policy) Evaluate(ip string, loc *Location) (State, string) {
 	if p.NeedsBinding() {
 		return Unknown, "出口规则尚未绑定目标 IP/地区，请在面板确认绑定当前出口或切换为 any"
 	}
+	canonicalIP := strings.TrimSpace(ip)
+	if addr, ok := ParsePublicIP(ip); ok {
+		canonicalIP = addr.String()
+	}
 	if p.Mode == "static" {
-		if p.IP != ip {
-			return Failed, fmt.Sprintf("当前出口 IP (%s) 偏离已绑定的静态 IP (%s)", ip, p.IP)
+		if p.IP != canonicalIP {
+			return Failed, fmt.Sprintf("当前出口 IP (%s) 偏离已绑定的静态 IP (%s)", canonicalIP, p.IP)
 		}
-		return Passed, fmt.Sprintf("出口 IP (%s) 与绑定静态 IP 完全一致", ip)
+		return Passed, fmt.Sprintf("出口 IP (%s) 与绑定静态 IP 完全一致", canonicalIP)
 	}
 	if p.Scope == "any" {
 		return Passed, fmt.Sprintf("动态出口 %s (%s / %s) 符合允许地区要求", ip, loc.CountryCode, loc.City)

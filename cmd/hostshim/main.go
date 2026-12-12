@@ -14,6 +14,7 @@ import (
 	"path/filepath"
 	"strings"
 	"syscall"
+	"time"
 )
 
 type execReq struct {
@@ -59,21 +60,96 @@ func collectForwardedEnv() map[string]string {
 
 const maxStdinBytes = 16 << 20 // 16 MiB
 
-func readPipedStdin() (string, error) {
+// gitMayReadStdin reports whether a git invocation might legitimately consume stdin.
+func gitMayReadStdin(args []string) bool {
+	stdinSubcmds := map[string]bool{
+		"apply": true, "am": true, "hash-object": true, "update-ref": true,
+		"check-ignore": true, "check-attr": true, "cat-file": true,
+		"fast-import": true, "unpack-objects": true, "stripspace": true,
+		"mailinfo": true, "patch-id": true, "credential": true,
+		"mktree": true, "commit-tree": true, "update-index": true,
+	}
+	for i := 0; i < len(args); i++ {
+		a := args[i]
+		if a == "--stdin" || a == "--file=-" || a == "-F-" {
+			return true
+		}
+		if (a == "-F" || a == "--file") && i+1 < len(args) && args[i+1] == "-" {
+			return true
+		}
+		if stdinSubcmds[a] {
+			return true
+		}
+	}
+	return false
+}
+
+func readPipedStdin(cmdName string, args []string) (string, error) {
 	fi, err := os.Stdin.Stat()
 	if err != nil {
 		return "", nil
 	}
-	// Only read stdin when piped or redirected from a file (not an interactive TTY).
-	if (fi.Mode() & os.ModeCharDevice) != 0 {
+	mode := fi.Mode()
+	// Interactive TTY or /dev/null -> never read stdin.
+	if (mode & os.ModeCharDevice) != 0 {
 		return "", nil
 	}
-	data, err := io.ReadAll(io.LimitReader(os.Stdin, maxStdinBytes+1))
-	if err != nil || len(data) == 0 {
+	// Regular file (e.g. heredoc / redirected file) -> read immediately without blocking.
+	if mode.IsRegular() {
+		data, err := io.ReadAll(io.LimitReader(os.Stdin, maxStdinBytes+1))
+		if err != nil || len(data) == 0 {
+			return "", err
+		}
+		if len(data) > maxStdinBytes {
+			return "", fmt.Errorf("管道 stdin 超过 16 MB 上限，请改为写入 /tmp/edualc 临时文件后传入")
+		}
+		return base64.StdEncoding.EncodeToString(data), nil
+	}
+	// Claude Desktop / Node often spawns git metadata queries with an open, never-closed stdin pipe.
+	if cmdName == "git" && !gitMayReadStdin(args) {
+		return "", nil
+	}
+	// For pipes/sockets, wait briefly for the first chunk so an unclosed idle pipe never deadlocks the command.
+	type firstRead struct {
+		buf []byte
+		err error
+	}
+	ch := make(chan firstRead, 1)
+	go func() {
+		b := make([]byte, 4096)
+		n, rerr := os.Stdin.Read(b)
+		ch <- firstRead{buf: b[:n], err: rerr}
+	}()
+	var initial []byte
+	select {
+	case res := <-ch:
+		if res.err == io.EOF && len(res.buf) == 0 {
+			return "", nil
+		}
+		if res.err != nil && res.err != io.EOF {
+			return "", res.err
+		}
+		initial = res.buf
+		if res.err == io.EOF {
+			if len(initial) == 0 {
+				return "", nil
+			}
+			return base64.StdEncoding.EncodeToString(initial), nil
+		}
+	case <-time.After(200 * time.Millisecond):
+		// Idle open pipe with no incoming data -> proceed immediately without blocking.
+		return "", nil
+	}
+	rest, err := io.ReadAll(io.LimitReader(os.Stdin, int64(maxStdinBytes+1-len(initial))))
+	if err != nil {
 		return "", err
 	}
+	data := append(initial, rest...)
 	if len(data) > maxStdinBytes {
 		return "", fmt.Errorf("管道 stdin 超过 16 MB 上限，请改为写入 /tmp/edualc 临时文件后传入")
+	}
+	if len(data) == 0 {
+		return "", nil
 	}
 	return base64.StdEncoding.EncodeToString(data), nil
 }
@@ -103,7 +179,7 @@ func main() {
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 
-	stdinB64, stdinErr := readPipedStdin()
+	stdinB64, stdinErr := readPipedStdin(cmdName, args)
 	if stdinErr != nil {
 		fmt.Fprintf(os.Stderr, "[hostshim] %v\n", stdinErr)
 		os.Exit(1)

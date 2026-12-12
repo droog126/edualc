@@ -28,8 +28,10 @@ func main() {
 	clipUpstream := envOr("CLIPBOARD_UPSTREAM", "http://desktop:6082")
 	hostExecUpstream := envOr("HOSTEXEC_UPSTREAM", "http://host.docker.internal:8325")
 	internalToken := strings.TrimSpace(os.Getenv("INTERNAL_TOKEN"))
+	allowProxyIPv6 := envBool("ALLOW_PROXY_IPV6")
 
 	mgr := mihomo.NewManager(dataDir, mihomoBin, 7890, "127.0.0.1:9090")
+	mgr.SetDefaultAllowProxyIPv6(allowProxyIPv6)
 
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
@@ -165,13 +167,14 @@ func main() {
 	}))
 	ctrlMux.HandleFunc("/internal/proxy/static", auth(func(w http.ResponseWriter, r *http.Request) {
 		var req struct {
-			ProxyURL string `json:"proxy_url"`
+			ProxyURL       string `json:"proxy_url"`
+			AllowProxyIPv6 *bool  `json:"allow_proxy_ipv6,omitempty"`
 		}
 		if err := json.NewDecoder(io.LimitReader(r.Body, 16<<10)).Decode(&req); err != nil {
 			writeErr(w, http.StatusBadRequest, err.Error())
 			return
 		}
-		st, err := mgr.ApplyStaticProxy(r.Context(), req.ProxyURL)
+		st, err := mgr.ApplyStaticProxyWithOptions(r.Context(), req.ProxyURL, req.AllowProxyIPv6)
 		if err != nil {
 			writeErr(w, http.StatusBadRequest, err.Error())
 			return
@@ -183,12 +186,13 @@ func main() {
 			SubscriptionURL string `json:"subscription_url"`
 			RawYAML         string `json:"raw_yaml"`
 			LandingProxyURL string `json:"landing_proxy_url"`
+			AllowProxyIPv6  *bool  `json:"allow_proxy_ipv6,omitempty"`
 		}
 		if err := json.NewDecoder(io.LimitReader(r.Body, 8<<20)).Decode(&req); err != nil {
 			writeErr(w, http.StatusBadRequest, err.Error())
 			return
 		}
-		st, err := mgr.ApplySubscription(r.Context(), req.SubscriptionURL, req.RawYAML, req.LandingProxyURL)
+		st, err := mgr.ApplySubscriptionWithOptions(r.Context(), req.SubscriptionURL, req.RawYAML, req.LandingProxyURL, req.AllowProxyIPv6)
 		if err != nil {
 			writeErr(w, http.StatusBadRequest, err.Error())
 			return
@@ -297,6 +301,15 @@ func envOr(k, def string) string {
 		return v
 	}
 	return def
+}
+
+func envBool(k string) bool {
+	switch strings.ToLower(strings.TrimSpace(os.Getenv(k))) {
+	case "1", "true", "yes", "on":
+		return true
+	default:
+		return false
+	}
 }
 
 func writeOK(w http.ResponseWriter, v any) {
